@@ -54,7 +54,9 @@ class MetaApiError extends Error {
     public readonly code: number | null,
     public readonly title: string | null,
     // error_subcode de Meta (Messenger/Instagram lo usan para, ej., la ventana de 24 h)
-    public readonly subcode: number | null = null
+    public readonly subcode: number | null = null,
+    // Explicación que Meta escribe para la persona (error_user_msg), ej. por qué rechazó una plantilla
+    public readonly userMessage: string | null = null
   ) {
     super(message);
   }
@@ -97,7 +99,8 @@ export async function graphRequest(
       res.status,
       code,
       error?.error_user_title || error?.message || null,
-      typeof error?.error_subcode === "number" ? error.error_subcode : null
+      typeof error?.error_subcode === "number" ? error.error_subcode : null,
+      typeof error?.error_user_msg === "string" && error.error_user_msg ? error.error_user_msg : null
     );
   }
 

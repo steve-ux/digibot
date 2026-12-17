@@ -128,7 +128,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     if (error) {
       return NextResponse.json(
         { error: "meta_api_error", message: error.title, saved },
-        { status: 502 }
+        { status: 424 }
       );
     }
     return NextResponse.json({ saved }, { status: 201 });

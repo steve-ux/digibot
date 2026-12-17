@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAccountApi } from "@/lib/crm/api-auth";
 import { accountHasWhatsApp, NO_WHATSAPP_MESSAGE } from "@/lib/crm/account-whatsapp";
-import { createTemplate, listTemplates } from "@/lib/meta-whatsapp";
+import { createTemplate, listTemplates, MetaApiError } from "@/lib/meta-whatsapp";
 
 type Params = { params: Promise<{ accountId: string }> };
 
@@ -23,7 +23,7 @@ export async function GET(req: NextRequest, { params }: Params) {
     const templates = await listTemplates({ accountId: g.accountId, fresh });
     return NextResponse.json({ templates });
   } catch (err) {
-    return NextResponse.json({ error: "meta_api_error", message: (err as Error).message }, { status: 502 });
+    return NextResponse.json({ error: "meta_api_error", message: (err as Error).message }, { status: 424 });
   }
 }
 
@@ -43,6 +43,11 @@ export async function POST(req: NextRequest, { params }: Params) {
     const result = await createTemplate(g.accountId, body);
     return NextResponse.json({ ok: true, result });
   } catch (err) {
-    return NextResponse.json({ error: "meta_api_error", message: (err as Error).message }, { status: 502 });
+    // 424 y no 502: Cloudflare reemplaza los 502 del origen por su propia página y el mensaje se pierde.
+    const message =
+      err instanceof MetaApiError && err.userMessage
+        ? `Meta rechazó la plantilla: ${err.userMessage}`
+        : (err as Error).message;
+    return NextResponse.json({ error: "meta_api_error", message }, { status: 424 });
   }
 }

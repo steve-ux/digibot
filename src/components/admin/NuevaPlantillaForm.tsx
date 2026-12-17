@@ -89,7 +89,9 @@ export default function NuevaPlantillaForm() {
   };
 
   const isValidName = /^[a-z0-9_]+$/.test(name);
-  const canSubmit = isValidName && body.trim().length > 0 && !submitting;
+  // Meta rechaza los cuerpos que empiezan o terminan con una variable.
+  const variableAtEdge = /^\{\{\s*\d+\s*\}\}|\{\{\s*\d+\s*\}\}$/.test(body.trim());
+  const canSubmit = isValidName && body.trim().length > 0 && !variableAtEdge && !submitting;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,9 +112,9 @@ export default function NuevaPlantillaForm() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.message || "No se pudo crear la plantilla.");
+        setError(data.message || `No se pudo crear la plantilla (error ${res.status}). Probá de nuevo.`);
         return;
       }
 
@@ -221,6 +223,12 @@ export default function NuevaPlantillaForm() {
                 dinámicas.
               </span>
             </label>
+            {variableAtEdge && (
+              <p className="mt-2 text-sm text-destructive">
+                Meta no acepta mensajes que empiecen o terminen con una variable. Agregá texto antes o
+                después, por ejemplo: {"\"Ciclo Bot: {{1}}. Te avisamos apenas se resuelva.\""}
+              </p>
+            )}
 
             {variables.length > 0 && (
               <div className="mt-4 grid gap-3 sm:grid-cols-2">

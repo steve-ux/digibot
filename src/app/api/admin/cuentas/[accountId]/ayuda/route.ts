@@ -77,7 +77,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ account
     console.error("[ayuda] No respondió el bot de soporte:", (err as Error).message);
     return NextResponse.json(
       { error: "bot_error", message: "No pude responder en este momento. Probá de nuevo en unos segundos." },
-      { status: 502 }
+      { status: 503 }
     );
   }
 }

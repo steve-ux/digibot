@@ -19,6 +19,6 @@ export async function DELETE(
     await deleteTemplate(auth.accountId, name);
     return NextResponse.json({ ok: true });
   } catch (err) {
-    return NextResponse.json({ error: "meta_api_error", message: (err as Error).message }, { status: 502 });
+    return NextResponse.json({ error: "meta_api_error", message: (err as Error).message }, { status: 424 });
   }
 }

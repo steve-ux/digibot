@@ -17,6 +17,6 @@ export async function GET(_req: Request, { params }: { params: Promise<{ account
     const templates = await listApprovedInboxTemplates(auth.accountId);
     return NextResponse.json({ templates });
   } catch (err) {
-    return NextResponse.json({ error: "meta_api_error", message: (err as Error).message }, { status: 502 });
+    return NextResponse.json({ error: "meta_api_error", message: (err as Error).message }, { status: 424 });
   }
 }

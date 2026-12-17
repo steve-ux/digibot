@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
     console.error("Error guardando lead:", err);
     return NextResponse.json(
       { error: "db_error", message: "No pudimos guardar tu contacto. Probá de nuevo en un momento." },
-      { status: 502 }
+      { status: 503 }
     );
   }
 }
