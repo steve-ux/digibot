@@ -9,6 +9,8 @@
 
 import { createHmac, timingSafeEqual } from "crypto";
 import type { WaDeps } from "../whatsapp-accounts/runtime";
+import { waAttachmentsOf } from "../media/ingest";
+import { queueAttachments } from "../media/worker";
 import { getInboxStore, type InboxStore } from "./store";
 import type { MessageStatus } from "./types";
 
@@ -36,9 +38,11 @@ interface WaMessage {
   timestamp: string;
   type: string;
   text?: { body: string };
-  image?: { caption?: string };
-  video?: { caption?: string };
-  document?: { caption?: string; filename?: string };
+  image?: { id?: string; mime_type?: string; caption?: string };
+  video?: { id?: string; mime_type?: string; caption?: string };
+  audio?: { id?: string; mime_type?: string; voice?: boolean };
+  sticker?: { id?: string; mime_type?: string; animated?: boolean };
+  document?: { id?: string; mime_type?: string; caption?: string; filename?: string };
   location?: { name?: string; address?: string };
   button?: { text?: string; payload?: string };
   interactive?: {
@@ -173,6 +177,8 @@ async function handleMessagesChange(value: ChangeValue, store: InboxStore) {
     if (id === null) continue; // wamid repetido: Meta reintentó el webhook
 
     await store.recordActivity(conversationId, { preview: body, at, inbound: true });
+    // Fotos, audios, videos, documentos y stickers: se bajan en segundo plano (el id vence a los 7 días)
+    await queueAttachments(id, waAttachmentsOf(message as unknown as Record<string, unknown>));
   }
 
   for (const status of value.statuses ?? []) {
@@ -222,6 +228,7 @@ async function handleEchoesChange(value: ChangeValue, store: InboxStore) {
     if (id === null) continue;
 
     await store.recordActivity(conversationId, { preview: body, at, inbound: false });
+    await queueAttachments(id, waAttachmentsOf(echo as unknown as Record<string, unknown>));
   }
 }
 

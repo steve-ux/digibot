@@ -6,6 +6,7 @@ import Icon from "@/components/crm/Icon";
 import { useToast } from "@/components/crm/Toast";
 import { isCommentChannel, supportsPrivateReply } from "@/lib/crm/channels";
 import { replyAvailability, WINDOW_CLOSED_TITLE } from "@/lib/crm/reply-window";
+import { acceptFor, checkUpload, formatBytes, isMediaChannel } from "@/lib/media/types";
 import type { InboxConversation } from "@/lib/wa-inbox/types";
 import type { ReplyMode } from "./api";
 import { QUICK_REPLIES, useMediaQuery } from "./utils";
@@ -52,6 +53,7 @@ export default function Composer({
   onDraft,
   busyAction,
   onSend,
+  onSendFile,
   onReopen,
   onTakeOver,
   onGiveBack,
@@ -65,6 +67,8 @@ export default function Composer({
   onDraft: (text: string) => void;
   busyAction: boolean;
   onSend: (text: string, target: ComposeTarget) => void;
+  // Archivo con el texto del composer como pie (WhatsApp, Messenger, Instagram)
+  onSendFile?: (file: File, caption: string) => void;
   onReopen: () => void;
   onTakeOver: () => void;
   onGiveBack: () => void;
@@ -80,10 +84,14 @@ export default function Composer({
   const isComment = isCommentChannel(conversation.channel);
   const [target, setTarget] = useState<ComposeTarget>(isComment ? "public" : "reply");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const mediaChannel = isMediaChannel(conversation.channel) ? conversation.channel : null;
   // En pantallas táctiles Enter hace salto de línea (como WhatsApp); se envía con el botón.
   const coarse = useMediaQuery("(pointer: coarse)");
 
   useEffect(() => setTarget(isComment ? "public" : "reply"), [conversation.id, isComment]);
+  useEffect(() => setFile(null), [conversation.id]);
   useEffect(() => {
     if (replyTarget) {
       setTarget(replyTarget.mode);
@@ -104,8 +112,38 @@ export default function Composer({
   };
   useEffect(resize, [draft]);
 
+  const pickFile = (picked: File | undefined | null) => {
+    if (!picked || !mediaChannel) return;
+    const check = checkUpload(mediaChannel, picked.type, picked.name, picked.size);
+    if (!check.ok) {
+      toast(check.message, "error");
+      return;
+    }
+    setFile(picked);
+    textareaRef.current?.focus();
+  };
+
+  const openFilePicker = () => {
+    if (!mediaChannel || !onSendFile) {
+      toast("En este canal todavía no se pueden enviar archivos.");
+      return;
+    }
+    if (target === "note") {
+      toast("Las notas internas son solo texto.");
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
   const submit = () => {
     const text = draft.trim();
+    if (file && onSendFile && target !== "note") {
+      onSendFile(file, text);
+      setFile(null);
+      onDraft("");
+      textareaRef.current?.focus();
+      return;
+    }
     if (!text) return;
     onSend(text, target);
     onDraft("");
@@ -239,7 +277,8 @@ export default function Composer({
       : target === "private"
         ? "Escribile por mensaje privado"
         : "Escribí un mensaje…";
-  const canSend = draft.trim().length > 0;
+  const withFile = Boolean(file) && !isNote;
+  const canSend = draft.trim().length > 0 || withFile;
 
   return (
     <div className={wrap}>
@@ -312,9 +351,39 @@ export default function Composer({
           </div>
         )}
 
+        {withFile && file && (
+          <div className="flex items-center gap-2.5 rounded-field border border-crm-border bg-crm-surf px-3 py-2">
+            <Icon name="clip" size={16} className="shrink-0 text-crm-muted" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] font-semibold text-crm-ink">{file.name}</div>
+              <div className="text-[11px] text-crm-muted">
+                {formatBytes(file.size)}
+                {conversation.channel !== "wa" && " · el texto se envía en un mensaje aparte"}
+              </div>
+            </div>
+            <button
+              onClick={() => setFile(null)}
+              aria-label="Quitar archivo"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-crm-muted hover:bg-crm-chip hover:text-crm-ink"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         <div className="flex items-end gap-2 md:gap-2.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            hidden
+            accept={mediaChannel ? acceptFor(mediaChannel) : undefined}
+            onChange={(e) => {
+              pickFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
           <button
-            onClick={() => toast("Muy pronto vas a poder adjuntar archivos")}
+            onClick={openFilePicker}
             title="Adjuntar archivo"
             aria-label="Adjuntar archivo"
             className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full text-crm-muted transition-colors hover:text-crm-primary"
@@ -333,13 +402,21 @@ export default function Composer({
             maxLength={conversation.channel === "ttc" ? 150 : undefined}
             enterKeyHint={coarse ? "enter" : "send"}
             onChange={(e) => onDraft(e.target.value)}
+            // Pegar una captura o una foto la adjunta (como en WhatsApp Web)
+            onPaste={(e) => {
+              const pasted = e.clipboardData.files?.[0];
+              if (pasted && mediaChannel && onSendFile && !isNote) {
+                e.preventDefault();
+                pickFile(pasted);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !coarse && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 submit();
               }
             }}
-            placeholder={placeholder}
+            placeholder={withFile ? "Agregá un texto (opcional)" : placeholder}
             className={`max-h-[140px] min-w-0 flex-1 resize-none overflow-y-hidden rounded-[24px] border px-[18px] py-[13px] text-[15px] leading-[1.4] text-crm-ink outline-none placeholder:text-crm-subtle focus:border-crm-primary ${
               isNote ? "border-dashed border-crm-note-border bg-crm-note" : "border-crm-border bg-crm-surf"
             }`}

@@ -44,3 +44,5 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+# Adjuntos de la bandeja (volumen de Docker)
+/storage

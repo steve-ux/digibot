@@ -33,6 +33,11 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "ugc.same-assets.com", pathname: "/**" },
     ],
   },
+  experimental: {
+    // El middleware (src/middleware.ts) pasa por las APIs del panel y Next le pone un tope de
+    // 10 MB al body: los archivos que se adjuntan en la bandeja pueden pesar hasta 100 MB.
+    middlewareClientMaxBodySize: "110mb",
+  },
   // si algún día lo ponés en subcarpeta:
   // basePath: "/digibot",
 };

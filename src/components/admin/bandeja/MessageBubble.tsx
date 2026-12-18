@@ -2,6 +2,7 @@ import Logo from "@/components/Logo";
 import Icon from "@/components/crm/Icon";
 import type { ChannelId } from "@/lib/crm/channels";
 import { humanizeSendError } from "@/lib/crm/meta-errors";
+import Attachments, { captionOf } from "./Attachments";
 import { formatTime, prettyBody, STATUS_LABELS, type UiMessage } from "./utils";
 
 const BUBBLE = "rounded-[18px] px-3.5 py-2.5 text-[15px] leading-[1.45]";
@@ -98,7 +99,9 @@ export default function MessageBubble({
   commentActions?: CommentActions;
 }) {
   const time = formatTime(m.messageAt);
-  const body = prettyBody(m.body, m.type);
+  // Con archivo: se ve el archivo y, abajo, solo el texto que lo acompaña.
+  const files = m.attachments?.length ? m.attachments : null;
+  const body = files ? (captionOf(m) ?? "") : prettyBody(m.body, m.type);
   const label = typeLabel(m, channel);
 
   if (m.author === "system") {
@@ -124,7 +127,8 @@ export default function MessageBubble({
         <div
           className={`${BUBBLE} rounded-bl-[4px] bg-crm-in-bubble text-crm-ink shadow-[0_1px_1px_rgba(0,0,0,.05)] ${deleted ? "opacity-60" : ""}`}
         >
-          <div className={`${TEXT} ${deleted ? "line-through" : ""}`}>{body}</div>
+          {files && <Attachments items={files} />}
+          {body && <div className={`${TEXT} ${deleted ? "line-through" : ""}`}>{body}</div>}
           <div className="mt-[3px] text-right text-[11px] opacity-60">
             {deleted ? "Borrado por su autor · " : m.editedAt ? "Editado · " : ""}
             {time}
@@ -162,7 +166,8 @@ export default function MessageBubble({
           {label ? `DigiBot · ${label}` : "Respondió DigiBot"}
         </div>
         <div className={`${BUBBLE} rounded-br-[4px] border border-crm-tint-border bg-crm-bot-bubble text-crm-ink`}>
-          <div className={TEXT}>{body}</div>
+          {files && <Attachments items={files} />}
+          {body && <div className={TEXT}>{body}</div>}
           <div className="mt-[3px] text-right text-[11px] opacity-60">{time}</div>
         </div>
       </div>
@@ -178,7 +183,8 @@ export default function MessageBubble({
     <div className="flex max-w-[min(560px,85%)] flex-col items-end self-end md:max-w-[min(560px,78%)]">
       {topLabel && <div className="mb-1 mr-1 text-[11px] font-semibold text-crm-muted">{topLabel}</div>}
       <div className={`${BUBBLE} rounded-br-[4px] text-white ${failed ? "bg-[#94A3B8] dark:bg-[#475569]" : "bg-crm-primary"}`}>
-        <div className={TEXT}>{body}</div>
+        {files && <Attachments items={files} light />}
+        {body && <div className={TEXT}>{body}</div>}
         <div className="mt-[3px] text-right text-[11px] opacity-85">
           {time}
           {status && ` · ${status}`}

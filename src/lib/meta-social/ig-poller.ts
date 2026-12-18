@@ -36,7 +36,16 @@ interface ApiMessage {
   from?: { id: string; username?: string };
   to?: { data?: { id: string; username?: string }[] };
   message?: string;
-  attachments?: { data?: unknown[] };
+  attachments?: { data?: ApiAttachment[] };
+}
+
+// Adjunto de la API de conversaciones (Graph API, nodo Message > attachments).
+interface ApiAttachment {
+  mime_type?: string;
+  name?: string;
+  file_url?: string;
+  image_data?: { url?: string };
+  video_data?: { url?: string };
 }
 
 interface ApiConversation {
@@ -140,12 +149,43 @@ async function fetchConversations(account: PollAccount, since: number): Promise<
   const changed = ((list.data ?? []) as ApiConversation[]).filter((c) => toUnix(c.updated_time) >= since);
   const result: ApiConversation[] = [];
   for (const c of changed) {
-    const full = await graphGet(`/${c.id}`, account, {
-      fields: "messages.limit(10){id,created_time,from,to,message,attachments}",
-    });
+    const full = await graphGetMessages(c.id, account);
     result.push({ ...c, messages: full.messages });
   }
   return result;
+}
+
+// Con los datos de los adjuntos (links para bajarlos). Si Meta rechazara esos campos
+// (#100), se sigue sin ellos para no frenar la sincronización de los mensajes.
+const MESSAGE_FIELDS = "messages.limit(10){id,created_time,from,to,message,attachments{mime_type,name,file_url,image_data{url},video_data{url}}}";
+const BASIC_MESSAGE_FIELDS = "messages.limit(10){id,created_time,from,to,message,attachments}";
+let attachmentFieldsRejected = false;
+
+async function graphGetMessages(conversationId: string, account: PollAccount) {
+  if (!attachmentFieldsRejected) {
+    try {
+      return await graphGet(`/${conversationId}`, account, { fields: MESSAGE_FIELDS });
+    } catch (err) {
+      if (!/^\(#100\)/.test((err as Error).message)) throw err;
+      attachmentFieldsRejected = true;
+      console.warn("[ig-poller] Meta no aceptó los campos de adjuntos; se sigue sin ellos:", (err as Error).message);
+    }
+  }
+  return graphGet(`/${conversationId}`, account, { fields: BASIC_MESSAGE_FIELDS });
+}
+
+// Adjuntos de la API -> forma de attachments[] del webhook ({ type, payload: { url } }).
+function toWebhookAttachments(list: ApiAttachment[]) {
+  return list.map((a) => {
+    const mime = a.mime_type ?? "";
+    if (a.image_data?.url) return { type: "image", payload: { url: a.image_data.url } };
+    if (a.video_data?.url) return { type: mime.startsWith("audio/") ? "audio" : "video", payload: { url: a.video_data.url } };
+    if (a.file_url) {
+      const type = mime.startsWith("audio/") ? "audio" : mime.startsWith("video/") ? "video" : mime.startsWith("image/") ? "image" : "file";
+      return { type, payload: { url: a.file_url } };
+    }
+    return { type: "fallback" };
+  });
 }
 
 const toUnix = (iso: string) => Math.floor(Date.parse(iso) / 1000);
@@ -163,7 +203,7 @@ export function toMessagingEvent(igUserId: string, m: ApiMessage) {
       mid: m.id,
       text: m.message ?? "",
       ...(fromBusiness ? { is_echo: true } : {}),
-      ...(m.attachments?.data?.length ? { attachments: [{ type: "fallback" }] } : {}),
+      ...(m.attachments?.data?.length ? { attachments: toWebhookAttachments(m.attachments.data) } : {}),
     },
   };
 }

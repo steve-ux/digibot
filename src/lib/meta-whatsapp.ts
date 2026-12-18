@@ -262,14 +262,12 @@ export interface TemplateMessageInput {
 
 export type OutgoingMessage =
   | { type: "text"; text: string }
-  | { type: "template"; template: TemplateMessageInput };
+  | { type: "template"; template: TemplateMessageInput }
+  // Archivo ya subido con uploadWhatsAppMedia (caption: imagen, video y documento; filename: documento)
+  | { type: "media"; kind: "image" | "audio" | "video" | "document"; mediaId: string; caption?: string; filename?: string };
 
-// Envía un mensaje desde el número `phoneNumberId` (Cloud API), con el token de su conexión.
-export async function sendWhatsAppMessage(
-  to: string,
-  message: OutgoingMessage,
-  phoneNumberId?: string | null
-): Promise<SendMessageResult> {
+// Conexión y número desde los que se envía (el de la conversación).
+async function sendingConnection(phoneNumberId?: string | null) {
   const connection = await getConnectionByPhoneNumberId(phoneNumberId);
   if (!connection) {
     throw new MetaConfigError("No hay ningún número de WhatsApp conectado. Conectalo desde Canales.");
@@ -281,18 +279,72 @@ export async function sendWhatsAppMessage(
   if (!fromId) {
     throw new MetaConfigError("Falta el número de WhatsApp desde el que se envía. Reconectalo desde Canales.");
   }
+  return { connection, fromId };
+}
+
+// Sube un archivo a la Cloud API (POST /{phone-number-id}/media, multipart) y devuelve su id.
+// Meta lo guarda 30 días; se usa enseguida para mandarlo.
+export async function uploadWhatsAppMedia(
+  phoneNumberId: string | null | undefined,
+  file: { data: Uint8Array; mimeType: string; fileName: string }
+): Promise<string> {
+  const { connection, fromId } = await sendingConnection(phoneNumberId);
+  const form = new FormData();
+  form.set("messaging_product", "whatsapp");
+  form.set("type", file.mimeType);
+  form.set("file", new Blob([file.data as BlobPart], { type: file.mimeType }), file.fileName);
+  const res = await fetch(`https://graph.facebook.com/${connection.apiVersion}/${fromId}/media`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${connection.accessToken}` },
+    body: form,
+    cache: "no-store",
+    signal: AbortSignal.timeout(120_000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.id) {
+    const error = data?.error;
+    const code = typeof error?.code === "number" ? error.code : null;
+    if (connection.id) await reportTokenError(connection.id, code, error?.message ?? "");
+    throw new MetaApiError(
+      error?.message || `Error ${res.status} al subir el archivo a WhatsApp`,
+      res.status,
+      code,
+      error?.error_user_title || error?.message || null,
+      typeof error?.error_subcode === "number" ? error.error_subcode : null,
+      typeof error?.error_user_msg === "string" && error.error_user_msg ? error.error_user_msg : null
+    );
+  }
+  return String(data.id);
+}
+
+// Envía un mensaje desde el número `phoneNumberId` (Cloud API), con el token de su conexión.
+export async function sendWhatsAppMessage(
+  to: string,
+  message: OutgoingMessage,
+  phoneNumberId?: string | null
+): Promise<SendMessageResult> {
+  const { connection, fromId } = await sendingConnection(phoneNumberId);
 
   const payload =
     message.type === "text"
       ? { type: "text", text: { preview_url: false, body: message.text } }
-      : {
-          type: "template",
-          template: {
-            name: message.template.name,
-            language: { code: message.template.language },
-            components: message.template.components,
-          },
-        };
+      : message.type === "media"
+        ? {
+            type: message.kind,
+            [message.kind]: {
+              id: message.mediaId,
+              ...(message.caption ? { caption: message.caption } : {}),
+              ...(message.kind === "document" && message.filename ? { filename: message.filename } : {}),
+            },
+          }
+        : {
+            type: "template",
+            template: {
+              name: message.template.name,
+              language: { code: message.template.language },
+              components: message.template.components,
+            },
+          };
 
   return graphRequest(connection, `/${fromId}/messages`, {
     method: "POST",

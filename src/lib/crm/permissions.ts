@@ -90,6 +90,8 @@ export const ACCOUNT_API_SECTIONS: Record<string, Section> = {
   suscripcion: "settings",
   // Chat de ayuda (reenvía al bot de soporte en n8n)
   ayuda: "inbox",
+  // Fotos, audios y documentos de los mensajes
+  adjuntos: "inbox",
 };
 
 export interface AccountRoute {

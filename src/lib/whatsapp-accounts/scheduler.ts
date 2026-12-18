@@ -4,6 +4,7 @@
 //   - cola de webhooks de Meta (Messenger / Instagram): reintentos de lo que falló o quedó pendiente
 //   - chequeo de tokens con debug_token (WhatsApp, Facebook e Instagram): barrido cada hora;
 //     cada conexión se verifica una vez por día
+//   - adjuntos: reintentos de descarga cada 30 s y borrado de los vencidos (MEDIA_RETENTION_DAYS) cada hora
 //
 // WA_BACKGROUND_JOBS=on|off. Por defecto: prendido en producción y apagado en `next dev`
 // (la base es compartida con producción: así el dev local no compite con el server).
@@ -45,7 +46,15 @@ export function startWaScheduler() {
   // Cobro recurrente (dLocal Go): cada hora; cobra desde BILLING_RUN_HOUR. Idempotente.
   const billing = setInterval(safe("cobro recurrente", () => import("../billing/job").then((m) => m.runBillingJob())), BILLING_EVERY_MS);
   const billingFirst = setTimeout(safe("cobro recurrente", () => import("../billing/job").then((m) => m.runBillingJob())), HEALTH_FIRST_RUN_MS);
-  const timers = [jobs, meta, health, first, billing, billingFirst];
+  const media = setInterval(
+    safe("adjuntos", () => import("../media/worker").then((m) => m.processPendingAttachments())),
+    JOBS_EVERY_MS * 6
+  );
+  const mediaRetention = setInterval(
+    safe("retención de adjuntos", () => import("../media/worker").then((m) => m.purgeExpiredAttachments())),
+    HEALTH_EVERY_MS
+  );
+  const timers = [jobs, meta, health, first, billing, billingFirst, media, mediaRetention];
   // DMs de Instagram por la API de conversaciones (mientras Meta no mande esos webhooks).
   if (pollIntervalSeconds() > 0) {
     timers.push(setInterval(safe("DMs de Instagram", () => pollInstagramDms()), pollIntervalSeconds() * 1000));

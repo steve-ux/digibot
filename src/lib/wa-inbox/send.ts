@@ -15,7 +15,24 @@ import { pickErrorCode } from "../crm/meta-errors";
 import { replyAvailability, type ReplyKind } from "../crm/reply-window";
 import { getSocialAccount, type SocialAccount, type SocialChannel } from "../meta-social/accounts";
 import { isCommentChannel, supportsPrivateReply, type ChannelId } from "../crm/channels";
-import { MetaApiError, MetaConfigError, sendWhatsAppMessage, type TemplateMessageInput } from "../meta-whatsapp";
+import {
+  MetaApiError,
+  MetaConfigError,
+  sendWhatsAppMessage,
+  uploadWhatsAppMedia,
+  type TemplateMessageInput,
+} from "../meta-whatsapp";
+import { getAttachmentRepo, type AttachmentRecord, type AttachmentRepo } from "../media/repo";
+import { newStorageKey, readFileBytes, saveBuffer } from "../media/storage";
+import {
+  ATTACHMENT_PLACEHOLDERS,
+  captionTravelsWithMedia,
+  checkUpload,
+  isMediaChannel,
+  type AttachmentKind,
+  type MediaChannel,
+} from "../media/types";
+import { signedMediaPath } from "../media/view";
 import { MAX_TIKTOK_COMMENT_LENGTH, replyOnTikTok, TikTokSendError } from "../tiktok/send";
 import type { ChannelsRepo } from "../channels/repo";
 import { getInboxStore, type InboxStore } from "./store";
@@ -66,6 +83,13 @@ interface SendDeps {
   humanAgent?: boolean;
   // Cuentas de TikTok conectadas (por defecto, la base)
   channelsRepo?: ChannelsRepo;
+  // Adjuntos: dónde se anotan y se guardan (los tests los reemplazan)
+  attachments?: AttachmentRepo;
+  saveFile?: (key: string, data: Uint8Array) => Promise<void>;
+  readFile?: (key: string) => Promise<Uint8Array>;
+  uploadWhatsApp?: typeof uploadWhatsAppMedia;
+  // URL pública desde la que Messenger / Instagram bajan los archivos
+  publicBaseUrl?: string;
 }
 
 // Tipo del mensaje saliente según canal y modo (lo usa la UI para la etiqueta).
@@ -271,6 +295,9 @@ export async function retryFromInbox(
   if (!message || message.conversationId !== conversationId) {
     throw new InboxSendError("not_found", "El mensaje no existe.", 404);
   }
+  if (message.direction === "out" && message.status === "failed" && OUTGOING_MEDIA_KINDS.includes(message.type as OutgoingKind)) {
+    return retryMedia(store, conversation, message, deps);
+  }
   const retryable = ["text", "comment_reply", "private_reply"];
   if (message.direction !== "out" || message.status !== "failed" || !retryable.includes(message.type) || !message.body) {
     throw new InboxSendError("not_retryable", "Este mensaje no se puede reintentar.", 400);
@@ -391,19 +418,189 @@ async function deliver(
       await store.updateMessage(messageId, { wamid: result.id, status: "sent", rawPayload: result });
     }
   } catch (err) {
-    if (err instanceof MetaApiError) {
-      error = { code: pickErrorCode(err.code, err.subcode, conversation.channel), title: err.title || err.message };
-    } else if (err instanceof MetaConfigError || err instanceof TikTokSendError || err instanceof InboxSendError) {
-      error = { code: null, title: err.message };
-    } else {
-      console.error("[wa-inbox] Error inesperado al enviar:", err);
-      error = { code: null, title: "No se pudo conectar con la API de Meta." };
-    }
+    error = failureOf(err, conversation);
     await store.updateMessage(messageId, {
       status: "failed",
       errorCode: error.code,
       errorTitle: error.title,
     });
+  }
+
+  const saved = await store.getMessage(messageId);
+  if (!saved) throw new Error("No se encontró el mensaje recién guardado.");
+  return { saved, error };
+}
+
+function failureOf(err: unknown, conversation: InboxConversation): NonNullable<SendResult["error"]> {
+  if (err instanceof MetaApiError) {
+    return { code: pickErrorCode(err.code, err.subcode, conversation.channel), title: err.title || err.message };
+  }
+  if (err instanceof MetaConfigError || err instanceof TikTokSendError || err instanceof InboxSendError) {
+    return { code: null, title: err.message };
+  }
+  console.error("[wa-inbox] Error inesperado al enviar:", err);
+  return { code: null, title: "No se pudo conectar con la API de Meta." };
+}
+
+// ---------- Archivos (WhatsApp, Messenger, Instagram) ----------
+//
+// El archivo se guarda en el servidor (queda en el chat aunque Meta lo borre) y después:
+//   WhatsApp  -> se sube a la Cloud API (POST /media) y se manda por id, con el texto como pie
+//               en imágenes, videos y documentos.
+//   Messenger / Instagram -> Meta lo baja de un link público firmado que vence a la hora.
+//               No aceptan texto en el mismo mensaje: el texto sale como un mensaje aparte.
+
+type OutgoingKind = Exclude<AttachmentKind, "sticker">;
+const OUTGOING_MEDIA_KINDS: OutgoingKind[] = ["image", "audio", "video", "document"];
+const MAX_CAPTION_LENGTH = 1024;
+
+export interface MediaUpload {
+  data: Uint8Array;
+  mimeType: string | null;
+  fileName: string;
+}
+
+function mediaPublicBaseUrl(deps: SendDeps) {
+  return (deps.publicBaseUrl ?? process.env.APP_URL ?? "https://digibotlatam.com").replace(/\/$/, "");
+}
+
+function cleanFileName(name: string) {
+  const base = name.split(/[\\/]/).pop()?.replace(/[\u0000-\u001f]/g, "").trim() || "archivo";
+  return base.slice(0, 200);
+}
+
+export async function sendMediaFromInbox(
+  conversationId: number,
+  upload: MediaUpload,
+  rawCaption: string,
+  deps: SendDeps = {}
+): Promise<SendResult> {
+  const store = deps.store ?? (await getInboxStore());
+  const conversation = await store.getConversation(conversationId);
+  if (!conversation) throw new InboxSendError("not_found", "La conversación no existe.", 404);
+  if (!isMediaChannel(conversation.channel)) {
+    throw new InboxSendError("invalid_body", "En este canal no se pueden enviar archivos.", 400);
+  }
+  const channel: MediaChannel = conversation.channel;
+  const fileName = cleanFileName(upload.fileName);
+  const check = checkUpload(channel, upload.mimeType, fileName, upload.data.byteLength);
+  if (!check.ok) throw new InboxSendError("invalid_body", check.message, 400);
+  const caption = rawCaption.trim();
+  if (caption.length > MAX_CAPTION_LENGTH) {
+    throw new InboxSendError("invalid_body", `El texto que acompaña al archivo supera los ${MAX_CAPTION_LENGTH} caracteres.`, 400);
+  }
+  assertCanReply(conversation, "text", deps);
+
+  const captionWithMedia = captionTravelsWithMedia(channel, check.kind);
+  const placeholder = ATTACHMENT_PLACEHOLDERS[check.kind];
+  const body = captionWithMedia && caption ? `${placeholder} ${caption}` : placeholder;
+
+  const storageKey = newStorageKey(check.mimeType);
+  await (deps.saveFile ?? saveBuffer)(storageKey, upload.data);
+
+  const now = Math.floor(Date.now() / 1000);
+  const messageId = await store.insertMessage({
+    conversationId,
+    wamid: null,
+    direction: "out",
+    author: "agent",
+    authorName: deps.authorName ?? null,
+    type: check.kind,
+    body,
+    status: "sending",
+    messageAt: now,
+  });
+  if (messageId === null) throw new Error("No se pudo guardar el mensaje saliente.");
+  const repo = deps.attachments ?? getAttachmentRepo();
+  await repo.add(messageId, [
+    {
+      position: 0,
+      kind: check.kind,
+      mimeType: check.mimeType,
+      fileName,
+      size: upload.data.byteLength,
+      source: "upload",
+      sourceRef: null,
+      storageKey,
+    },
+  ]);
+  await store.recordActivity(conversationId, { preview: body, at: now, inbound: false, author: "agent" });
+
+  const attachment = (await repo.listByMessages([messageId])).get(messageId)?.[0];
+  if (!attachment) throw new Error("No se pudo guardar el adjunto.");
+  const result = await deliverMedia(store, conversation, messageId, attachment, upload.data, captionWithMedia ? caption : "", deps);
+
+  // Messenger / Instagram (y audios de WhatsApp): el texto va en un mensaje aparte, después del archivo.
+  if (caption && !captionWithMedia && !result.error) {
+    await sendFromInbox(conversationId, { type: "text", body: caption }, deps).catch((err) =>
+      console.error("[wa-inbox] No se pudo enviar el texto del archivo:", (err as Error).message)
+    );
+  }
+  return result;
+}
+
+async function retryMedia(store: InboxStore, conversation: InboxConversation, message: InboxMessage, deps: SendDeps) {
+  assertCanReply(conversation, "text", deps);
+  const repo = deps.attachments ?? getAttachmentRepo();
+  const attachment = (await repo.listByMessages([message.id])).get(message.id)?.[0];
+  if (!attachment || attachment.source !== "upload" || attachment.status !== "stored" || !attachment.storageKey) {
+    throw new InboxSendError("not_retryable", "El archivo ya no está disponible para reenviarlo.", 400);
+  }
+  const data = await (deps.readFile ?? readFileBytes)(attachment.storageKey);
+  // El pie solo viaja con el archivo en WhatsApp (ahí quedó guardado en body).
+  const placeholder = ATTACHMENT_PLACEHOLDERS[attachment.kind];
+  const caption = message.body?.startsWith(`${placeholder} `) ? message.body.slice(placeholder.length + 1) : "";
+  await store.updateMessage(message.id, { status: "sending", errorCode: null, errorTitle: null });
+  return deliverMedia(store, conversation, message.id, attachment, data, caption, deps);
+}
+
+async function deliverMedia(
+  store: InboxStore,
+  conversation: InboxConversation,
+  messageId: number,
+  attachment: AttachmentRecord,
+  data: Uint8Array,
+  caption: string,
+  deps: SendDeps
+): Promise<SendResult> {
+  let error: SendResult["error"] = null;
+  const kind = attachment.kind as OutgoingKind;
+  try {
+    if (conversation.channel === "wa") {
+      const mediaId = await (deps.uploadWhatsApp ?? uploadWhatsAppMedia)(conversation.phoneNumberId, {
+        data,
+        mimeType: attachment.mimeType ?? "application/octet-stream",
+        fileName: attachment.fileName ?? "archivo",
+      });
+      const result = await sendWhatsAppMessage(
+        toRecipient(conversation.waId),
+        { type: "media", kind, mediaId, caption: caption || undefined, filename: attachment.fileName ?? undefined },
+        conversation.phoneNumberId
+      );
+      await store.updateMessage(messageId, { wamid: result.messages?.[0]?.id ?? null, status: "sent", rawPayload: result });
+    } else {
+      const channel = accountChannelOf(conversation.channel);
+      const account = await (deps.getAccount ?? getSocialAccount)(channel, conversation.phoneNumberId);
+      if (!account) {
+        throw new MetaConfigError(`La cuenta de ${ACCOUNT_NAMES[channel]} no está conectada. Conectala desde Canales.`);
+      }
+      const adapter = adapterFor(account);
+      if (!adapter.sendAttachment) throw new MetaConfigError(`${ACCOUNT_NAMES[channel]} no permite enviar archivos.`);
+      const { humanAgent } = replyAvailability(conversation, "message", undefined, {
+        humanAgent: deps.humanAgent ?? humanAgentEnabled(),
+      });
+      const url = `${mediaPublicBaseUrl(deps)}${signedMediaPath(attachment.id)}`;
+      const result = await adapter.sendAttachment(
+        account,
+        conversation.waId,
+        { kind, url },
+        humanAgent ? "human_agent" : "standard"
+      );
+      await store.updateMessage(messageId, { wamid: result.id, status: "sent", rawPayload: result });
+    }
+  } catch (err) {
+    error = failureOf(err, conversation);
+    await store.updateMessage(messageId, { status: "failed", errorCode: error.code, errorTitle: error.title });
   }
 
   const saved = await store.getMessage(messageId);

@@ -8,6 +8,7 @@
 //
 // Endpoints ({node} = página o cuenta de IG según lo de arriba):
 //   DM (Messenger e Instagram) ........ POST /{node}/messages
+//   Archivo por DM ..................... POST /{node}/messages  { attachment: { type, payload: { url } } }
 //   Respuesta privada a comentario .... POST /{node}/messages  { recipient: { comment_id } }  (IG y FB)
 //   Respuesta pública a comentario IG . POST /{comment-id}/replies
 //   Respuesta pública a comentario FB . POST /{comment-id}/comments
@@ -20,7 +21,7 @@ import type { SocialAccount } from "./accounts";
 
 const TIMEOUT_MS = 10_000;
 
-async function socialFetch<T>(account: SocialAccount, path: string, init?: RequestInit): Promise<T> {
+async function socialFetch<T>(account: SocialAccount, path: string, init?: RequestInit, timeoutMs = TIMEOUT_MS): Promise<T> {
   if (!account.accessToken) {
     throw new MetaConfigError(
       "La cuenta no tiene un token de acceso. Volvé a conectarla desde Canales."
@@ -35,7 +36,7 @@ async function socialFetch<T>(account: SocialAccount, path: string, init?: Reque
       ...init?.headers,
     },
     cache: "no-store",
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -96,6 +97,33 @@ export async function sendDirectMessage(
     method: "POST",
     body: JSON.stringify(body),
   });
+  return { id: data.message_id ?? null };
+}
+
+// Archivo por DM: Meta lo baja del link (público y temporal, ver src/lib/media/view.ts).
+// Va sin texto: Messenger e Instagram no aceptan texto y adjunto en el mismo mensaje.
+export type OutgoingAttachmentKind = "image" | "audio" | "video" | "document";
+
+export async function sendAttachment(
+  account: SocialAccount,
+  recipientId: string,
+  attachment: { kind: OutgoingAttachmentKind; url: string },
+  window: MessagingWindow = "standard"
+): Promise<SendResult> {
+  const message = {
+    attachment: { type: attachment.kind === "document" ? "file" : attachment.kind, payload: { url: attachment.url } },
+  };
+  const body =
+    window === "human_agent"
+      ? { recipient: { id: recipientId }, messaging_type: "MESSAGE_TAG", tag: "HUMAN_AGENT", message }
+      : { recipient: { id: recipientId }, messaging_type: "RESPONSE", message };
+  // Meta baja el archivo durante el pedido (hasta 75 s para videos).
+  const data = await socialFetch<{ message_id?: string }>(
+    account,
+    `/${messagingNode(account)}/messages`,
+    { method: "POST", body: JSON.stringify(body) },
+    90_000
+  );
   return { id: data.message_id ?? null };
 }
 

@@ -4,6 +4,7 @@
 
 import type { AttributeValues } from "../crm/attributes";
 import type { ChannelId } from "../crm/channels";
+import type { InboxAttachment } from "../media/types";
 
 // internal = notas del equipo y avisos del sistema (nunca salen hacia Meta).
 export type MessageDirection = "in" | "out" | "internal";
@@ -77,6 +78,8 @@ export interface InboxMessage {
   // El autor editó / borró su comentario
   editedAt?: number | null;
   deletedAt?: number | null;
+  // Fotos, audios, videos, documentos (ver src/lib/media)
+  attachments?: InboxAttachment[];
 }
 
 export type MessageStatusUpdate = Pick<InboxMessage, "id" | "wamid" | "status" | "errorCode" | "errorTitle">;

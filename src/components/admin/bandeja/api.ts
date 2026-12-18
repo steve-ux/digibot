@@ -17,7 +17,9 @@ export type SendPayload =
   | { type: "text"; body: string; replyMode?: ReplyMode; commentId?: string }
   | { type: "template"; name: string; language: string; headerParams: string[]; bodyParams: string[] }
   | { type: "note"; body: string }
-  | { type: "retry"; messageId: number };
+  | { type: "retry"; messageId: number }
+  // Archivo con texto opcional (WhatsApp lo manda como pie; Messenger e Instagram, aparte)
+  | { type: "media"; file: File; caption: string };
 
 export interface SendResponse {
   // Guardado en la base: puede venir "sent" o "failed" con el código de Meta.
@@ -95,11 +97,16 @@ function createRealApi(accountId: number): InboxApi {
   async send(conversationId, payload) {
     let res: Response;
     try {
-      res = await fetch(`${BASE}conversaciones/${conversationId}/mensajes`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      let init: RequestInit;
+      if (payload.type === "media") {
+        const form = new FormData();
+        form.set("file", payload.file, payload.file.name);
+        form.set("caption", payload.caption);
+        init = { method: "POST", body: form };
+      } else {
+        init = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) };
+      }
+      res = await fetch(`${BASE}conversaciones/${conversationId}/mensajes`, init);
     } catch {
       return { saved: null, error: { code: "network", message: "No se pudo conectar con el servidor." } };
     }

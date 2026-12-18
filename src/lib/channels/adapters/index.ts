@@ -15,6 +15,7 @@ import {
   replyOnThreads,
   replyToComment,
   replyToFacebookComment,
+  sendAttachment,
   sendDirectMessage,
   sendPrivateReply,
 } from "../../meta-social/graph";
@@ -25,6 +26,7 @@ export type { SocialAdapter } from "./types";
 const messenger: SocialAdapter = {
   channel: "fb",
   sendMessage: sendDirectMessage,
+  sendAttachment,
   replyPublic: replyToFacebookComment,
   replyPrivate: sendPrivateReply,
   fetchProfile,
@@ -34,6 +36,7 @@ const messenger: SocialAdapter = {
 const instagram: SocialAdapter = {
   channel: "ig",
   sendMessage: sendDirectMessage,
+  sendAttachment,
   replyPublic: replyToComment,
   replyPrivate: sendPrivateReply,
   fetchProfile,

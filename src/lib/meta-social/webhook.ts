@@ -19,6 +19,8 @@ import { getInboxStore, type InboxStore } from "../wa-inbox/store";
 import { adapterFor } from "../channels/adapters";
 import { getSocialAccount, type SocialAccount, type SocialChannel } from "./accounts";
 import type { MediaInfo, SocialProfile } from "./graph";
+import { socialAttachmentsOf } from "../media/ingest";
+import { queueAttachments } from "../media/worker";
 
 const LOG = "[meta-webhook]";
 
@@ -105,6 +107,7 @@ const ATTACHMENT_LABELS: Record<string, string> = {
   video: "[video]",
   audio: "[audio]",
   file: "[documento]",
+  sticker: "[sticker]",
   share: "[publicación compartida]",
   ig_reel: "[reel]",
   reel: "[reel]",
@@ -215,7 +218,10 @@ async function handleMessaging(
         rawPayload: event,
         messageAt: at,
       });
-      if (id !== null) await store.recordActivity(conversationId, { preview: body, at, inbound: false, author: "agent" });
+      if (id !== null) {
+        await store.recordActivity(conversationId, { preview: body, at, inbound: false, author: "agent" });
+        await queueAttachments(id, socialAttachmentsOf(message.attachments));
+      }
       return;
     }
 
@@ -231,6 +237,8 @@ async function handleMessaging(
     });
     if (id === null) return; // mid repetido: Meta reintentó el webhook
     await store.recordActivity(conversationId, { preview: body, at, inbound: true });
+    // Los links de Meta vencen: fotos, videos, audios y archivos se bajan en segundo plano
+    await queueAttachments(id, socialAttachmentsOf(message.attachments));
     await enrichContact(store, deps, account, conversationId, accountId, contactId);
     return;
   }

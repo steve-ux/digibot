@@ -8,7 +8,14 @@ import { replyAvailability } from "@/lib/crm/reply-window";
 import { isCommentChannel } from "@/lib/crm/channels";
 import type { Actor } from "@/lib/crm/conversation-actions";
 import type { MemoryInboxStore } from "@/lib/wa-inbox/memory-store";
-import { renderTemplateText } from "@/lib/wa-inbox/types";
+import { renderTemplateText, type InboxMessage } from "@/lib/wa-inbox/types";
+import {
+  ATTACHMENT_PLACEHOLDERS,
+  captionTravelsWithMedia,
+  checkUpload,
+  isMediaChannel,
+  type InboxAttachment,
+} from "@/lib/media/types";
 import { ApiError, type InboxApi, type SendResponse } from "./api";
 import type { TeamMember } from "./utils";
 import { getDemoSettings } from "@/components/crm/demo-settings";
@@ -78,6 +85,10 @@ function createDemoApi(me: TeamMember, accountId: number, store: MemoryInboxStor
     return { saved: await store.getMessage(id), error: null };
   };
 
+  // Archivos enviados en la demo: quedan en memoria del navegador (blob:), como el resto.
+  const demoFiles = new Map<number, InboxAttachment[]>();
+  const withFiles = <T extends InboxMessage>(m: T): T => (demoFiles.has(m.id) ? { ...m, attachments: demoFiles.get(m.id) } : m);
+
   return {
     demo: true,
 
@@ -93,7 +104,7 @@ function createDemoApi(me: TeamMember, accountId: number, store: MemoryInboxStor
         store.listMessages(conversationId, afterId, 200),
         store.recentOutboundStatuses(conversationId, 50),
       ]);
-      return { conversation, messages, statuses };
+      return { conversation, messages: messages.map(withFiles), statuses };
     },
 
     async send(conversationId, payload) {
@@ -102,6 +113,36 @@ function createDemoApi(me: TeamMember, accountId: number, store: MemoryInboxStor
       if (!conversation) return { saved: null, error: { code: "not_found", message: "La conversación no existe." } };
 
       switch (payload.type) {
+        case "media": {
+          if (!isMediaChannel(conversation.channel)) {
+            return { saved: null, error: { code: "invalid_body", message: "En este canal no se pueden enviar archivos." } };
+          }
+          const check = checkUpload(conversation.channel, payload.file.type, payload.file.name, payload.file.size);
+          if (!check.ok) return { saved: null, error: { code: "invalid_body", message: check.message } };
+          if (!replyAvailability(conversation, "message").allowed) {
+            return { saved: null, error: { code: "window_closed", message: replyAvailability(conversation, "message").reason ?? "" } };
+          }
+          const caption = payload.caption.trim();
+          const together = captionTravelsWithMedia(conversation.channel, check.kind);
+          const placeholder = ATTACHMENT_PLACEHOLDERS[check.kind];
+          const result = await outgoing(conversationId, together && caption ? `${placeholder} ${caption}` : placeholder, check.kind);
+          if (result.saved) {
+            demoFiles.set(result.saved.id, [
+              {
+                id: result.saved.id,
+                kind: check.kind,
+                mimeType: check.mimeType,
+                fileName: payload.file.name,
+                size: payload.file.size,
+                status: "stored",
+                url: URL.createObjectURL(payload.file),
+              },
+            ]);
+            if (caption && !together) await outgoing(conversationId, caption, "text");
+            return { saved: withFiles(result.saved), error: null };
+          }
+          return result;
+        }
         case "note": {
           const saved = await addInternalNote(store, conversationId, payload.body, actor);
           return { saved, error: null };

@@ -5,6 +5,7 @@ import Icon from "@/components/crm/Icon";
 import { useToast } from "@/components/crm/Toast";
 import { isCommentChannel, supportsPrivateReply } from "@/lib/crm/channels";
 import { HUMAN_AGENT_WINDOW_SECONDS } from "@/lib/crm/reply-window";
+import { ATTACHMENT_PLACEHOLDERS, captionTravelsWithMedia, checkUpload, isMediaChannel } from "@/lib/media/types";
 import type { InboxConversation, InboxMessage } from "@/lib/wa-inbox/types";
 import type { InboxApi, SendPayload } from "./api";
 import Avatar from "./Avatar";
@@ -197,6 +198,31 @@ export default function ChatPanel({
     const commentId = replyMode ? (replyTo?.commentId ?? targetComment?.wamid ?? undefined) : undefined;
     setReplyTo(null);
     await sendPayload({ type: "text", body: text, replyMode, commentId }, { body: text, type, inReplyTo: commentId ?? null });
+  };
+
+  // Archivo (con texto opcional). Se ve al instante con una copia local mientras sube.
+  const sendFile = async (file: File, caption: string) => {
+    if (!isMediaChannel(c.channel)) return;
+    const check = checkUpload(c.channel, file.type, file.name, file.size);
+    if (!check.ok) {
+      toast(check.message, "error");
+      return;
+    }
+    const together = captionTravelsWithMedia(c.channel, check.kind);
+    const placeholder = ATTACHMENT_PLACEHOLDERS[check.kind];
+    const preview = URL.createObjectURL(file);
+    await sendPayload(
+      { type: "media", file, caption },
+      {
+        type: check.kind,
+        body: together && caption ? `${placeholder} ${caption}` : placeholder,
+        attachments: [
+          { id: -1, kind: check.kind, mimeType: check.mimeType, fileName: file.name, size: file.size, status: "stored", url: preview },
+        ],
+      }
+    );
+    // La vista previa local deja de hacer falta cuando llega la del servidor.
+    setTimeout(() => URL.revokeObjectURL(preview), 60_000);
   };
 
   const sendTemplate = async (selection: TemplateSelection) => {
@@ -458,6 +484,7 @@ export default function ChatPanel({
         onDraft={setDraft}
         busyAction={busyAction}
         onSend={sendText}
+        onSendFile={sendFile}
         onReopen={actions.reopen}
         onTakeOver={actions.takeOver}
         onGiveBack={actions.giveBack}

@@ -14,3 +14,7 @@ services:
       - .env
     ports:
       - "${HOST_PORT:-8089}:3000"
+    # Adjuntos de la bandeja (fotos, audios, documentos): fuera de la imagen para que
+    # sobrevivan a cada deploy. La carpeta del host tiene que ser del usuario 1001 (nextjs).
+    volumes:
+      - ./storage:/app/storage

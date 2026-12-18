@@ -49,6 +49,9 @@ echo "==> 4/5 Build de la imagen digibot-web:$NEW_VERSION..."
 docker compose build
 
 echo "==> 5/5 Levantando contenedor..."
+# Carpeta de adjuntos (volumen ./storage): tiene que poder escribirla el usuario nextjs (uid 1001).
+mkdir -p storage/media
+chown -R 1001:1001 storage 2>/dev/null || echo "     Aviso: no se pudo cambiar el dueño de ./storage (corré: sudo chown -R 1001:1001 storage)"
 docker compose up -d
 
 # Health check
